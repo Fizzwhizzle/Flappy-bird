@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no">
+<title>Flappy Bird</title>
+<style>
+  /* ── RESET & BASE ─────────────────────────────── */
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: #1a1a2e;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    height: 100svh;          /* svh = safe viewport height (works on phones) */
+    font-family: 'Courier New', monospace;
+    overflow: hidden;
+    touch-action: none;      /* prevents scroll on tap on mobile */
+  }
+
+  /* ── GAME WRAPPER ─────────────────────────────── */
+  #gameWrapper {
+    position: relative;
+    width: 360px;
+    height: 640px;
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 0 60px rgba(0,200,255,0.15), 0 0 0 2px rgba(255,255,255,0.08);
+  }
+
+  /* ── CANVAS (the game draws here) ────────────── */
+  canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+  }
+
+  /* ── OVERLAY SCREENS ──────────────────────────── */
+  .screen {
+    position: absolute;
+    inset: 0;                /* shorthand for top/right/bottom/left: 0 */
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 16px;
+    background: rgba(10, 10, 30, 0.82);
+    backdrop-filter: blur(4px);
+    transition: opacity 0.3s;
+  }
+  .screen.hidden { opacity: 0; pointer-events: none; }
+
+  .screen h1 {
+    font-size: 2.4rem;
+    color: #ffe066;
+    text-shadow: 0 0 20px rgba(255,224,102,0.6);
+    letter-spacing: 2px;
+  }
+  .screen h2 {
+    font-size: 1.6rem;
+    color: #fff;
+    letter-spacing: 1px;
+  }
+  .screen p {
+    color: rgba(255,255,255,0.6);
+    font-size: 0.9rem;
+    text-align: center;
+    line-height: 1.6;
+    max-width: 260px;
+  }
+  .score-display {
+    font-size: 3rem;
+    color: #fff;
+    font-weight: bold;
+  }
+  .best-display {
+    font-size: 1rem;
+    color: #ffe066;
+  }
+
+  .btn {
+    margin-top: 8px;
+    padding: 14px 40px;
+    background: #ffe066;
+    color: #1a1a2e;
+    border: none;
+    border-radius: 8px;
+    font-size: 1.1rem;
+    font-family: inherit;
+    font-weight: bold;
+    letter-spacing: 1px;
+    cursor: pointer;
+    transition: transform 0.1s, box-shadow 0.1s;
+    box-shadow: 0 4px 20px rgba(255,224,102,0.4);
+  }
+  .btn:active { transform: scale(0.95); }
+
+  /* live score shown while playing */
+  #liveScore {
+    position: absolute;
+    top: 20px;
+    left: 50%;
+    transform: translateX(-50%);
+    font-size: 2rem;
+    color: #fff;
+    text-shadow: 0 2px 8px rgba(0,0,0,0.8);
+    pointer-events: none;
+    font-weight: bold;
+  }
+</style>
+</head>
+<body>
+
+<div id="gameWrapper">
+
+  <!-- The canvas is where every game frame is drawn -->
+  <canvas id="gameCanvas" width="360" height="640"></canvas>
+
+  <!-- Live score (only visible during gameplay) -->
+  <div id="liveScore">0</div>
+
+  <!-- START SCREEN -->
+  <div class="screen" id="startScreen">
+    <h1>🐦 FLAPPY</h1>
+    <p>Tap or press Space<br>to flap your wings!</p>
+    <button class="btn" id="startBtn">START GAME</button>
+  </div>
+
+  <!-- GAME OVER SCREEN -->
+  <div class="screen hidden" id="gameOverScreen">
+    <h2>GAME OVER</h2>
+    <div class="score-display" id="finalScore">0</div>
+    <div class="best-display" id="bestScore">BEST: 0</div>
+    <button class="btn" id="restartBtn">PLAY AGAIN</button>
+  </div>
+
+</div>
+
+<script>
+// ═══════════════════════════════════════════════
+//  FLAPPY BIRD  –  fully commented for learners
+// ═══════════════════════════════════════════════
+
+// ── 1. GRAB ELEMENTS FROM THE PAGE ────────────
+// "document.getElementById" finds an HTML element by its id attribute
+const canvas        = document.getElementById('gameCanvas');
+const ctx           = canvas.getContext('2d');  // "ctx" is the drawing tool
+const startScreen   = document.getElementById('startScreen');
+const gameOverScreen= document.getElementById('gameOverScreen');
+const startBtn      = document.getElementById('startBtn');
+const restartBtn    = document.getElementById('restartBtn');
+const liveScoreEl   = document.getElementById('liveScore');
+const finalScoreEl  = document.getElementById('finalScore');
+const bestScoreEl   = document.getElementById('bestScore');
+
+// ── 2. CONSTANTS (values that never change) ───
+const W = canvas.width;   // 360
+const H = canvas.height;  // 640
+
+const GRAVITY       = 0.45;   // pulls the bird down each frame
+const FLAP_FORCE    = -8.5;   // negative = upward
+const PIPE_SPEED    = 2.8;    // how fast pipes scroll left
+const PIPE_GAP      = 145;    // vertical space between top & bottom pipe
+const PIPE_WIDTH    = 58;
+const PIPE_INTERVAL = 105;    // frames between new pipe spawns
+const GROUND_H      = 80;     // height of the ground strip
+
+// ── 3. GAME STATE ─────────────────────────────
+// These variables change as the game runs
+let bird, pipes, score, best, frameCount, gameRunning, animId;
+best = 0; // persists across rounds
+
+// ── 4. COLOURS & HELPERS ──────────────────────
+const SKY_TOP    = '#4ec0f4';
+const SKY_BOTTOM = '#b8e4f7';
+const GROUND_COL = '#ded895';
+const GRASS_COL  = '#74c442';
+const PIPE_COL   = '#74c442';
+const PIPE_DARK  = '#508c2e';
+
+function lerp(a, b, t) { return a + (b - a) * t; }  // linear interpolation
+
+// ── 5. INITIALISE (reset everything for a new game) ──
+function init() {
+  bird = {
+    x: 90,
+    y: H / 2 - 20,
+    vy: 0,       // vertical velocity
+    w: 38,
+    h: 28,
+    angle: 0,    // tilt angle (radians)
+    flapping: false,
+    flapFrame: 0
+  };
+  pipes      = [];
+  score      = 0;
+  frameCount = 0;
+  gameRunning= false;
+  liveScoreEl.textContent = '0';
+}
+
+// ── 6. FLAP ───────────────────────────────────
+function flap() {
+  if (!gameRunning) return;
+  bird.vy = FLAP_FORCE;
+  bird.flapping = true;
+  bird.flapFrame = 0;
+}
+
+// ── 7. SPAWN A PIPE PAIR ──────────────────────
+function spawnPipe() {
+  // Random gap position, keeping it away from the very top/bottom
+  const minY = 80;
+  const maxY = H - GROUND_H - PIPE_GAP - 80;
+  const gapY = minY + Math.random() * (maxY - minY);
+  pipes.push({ x: W + 10, gapY, passed: false });
+}
+
+// ── 8. DRAW FUNCTIONS ─────────────────────────
+
+function drawSky() {
+  // Gradient from top colour to bottom colour
+  const grad = ctx.createLinearGradient(0, 0, 0, H - GROUND_H);
+  grad.addColorStop(0, SKY_TOP);
+  grad.addColorStop(1, SKY_BOTTOM);
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, W, H - GROUND_H);
+}
+
+function drawClouds(offset) {
+  ctx.fillStyle = 'rgba(255,255,255,0.75)';
+  // A few static cloud blobs that scroll slowly
+  const clouds = [
+    { x: 40,  y: 70,  r: 22 },
+    { x: 110, y: 55,  r: 18 },
+    { x: 80,  y: 60,  r: 15 },
+    { x: 210, y: 90,  r: 25 },
+    { x: 260, y: 75,  r: 20 },
+    { x: 240, y: 82,  r: 16 },
+    { x: 310, y: 50,  r: 22 },
+  ];
+  clouds.forEach(c => {
+    const cx = ((c.x - offset * 0.4) % (W + 60) + W + 60) % (W + 60) - 30;
+    ctx.beginPath();
+    ctx.arc(cx, c.y, c.r, 0, Math.PI * 2);
+    ctx.fill();
+  });
+}
+
+function drawGround(offset) {
+  const gy = H - GROUND_H;
+  // Dirt
+  ctx.fillStyle = GROUND_COL;
+  ctx.fillRect(0, gy, W, GROUND_H);
+  // Grass strip
+  ctx.fillStyle = GRASS_COL;
+  ctx.fillRect(0, gy, W, 14);
+  // Scrolling stripe pattern on dirt
+  ctx.fillStyle = 'rgba(0,0,0,0.06)';
+  for (let i = 0; i < 10; i++) {
+    const sx = ((i * 60 - offset * 2) % (W + 60) + W + 60) % (W + 60) - 30;
+    ctx.fillRect(sx, gy + 14, 30, GROUND_H);
+  }
+}
+
+function drawPipe(pipe) {
+  const topH   = pipe.gapY;                    // height of top pipe
+  const botY   = pipe.gapY + PIPE_GAP;         // y where bottom pipe starts
+  const botH   = H - GROUND_H - botY;          // height of bottom pipe
+  const capH   = 26;
+  const capW   = PIPE_WIDTH + 10;
+  const capX   = pipe.x - 5;
+
+  // ── top pipe body
+  ctx.fillStyle = PIPE_COL;
+  ctx.fillRect(pipe.x, 0, PIPE_WIDTH, topH - capH);
+  // shade right edge
+  ctx.fillStyle = PIPE_DARK;
+  ctx.fillRect(pipe.x + PIPE_WIDTH - 8, 0, 8, topH - capH);
+  // cap
+  ctx.fillStyle = PIPE_COL;
+  ctx.fillRect(capX, topH - capH, capW, capH);
+  ctx.fillStyle = PIPE_DARK;
+  ctx.fillRect(capX + capW - 8, topH - capH, 8, capH);
+
+  // ── bottom pipe body
+  ctx.fillStyle = PIPE_COL;
+  ctx.fillRect(pipe.x, botY + capH, PIPE_WIDTH, botH - capH);
+  ctx.fillStyle = PIPE_DARK;
+  ctx.fillRect(pipe.x + PIPE_WIDTH - 8, botY + capH, 8, botH - capH);
+  // cap
+  ctx.fillStyle = PIPE_COL;
+  ctx.fillRect(capX, botY, capW, capH);
+  ctx.fillStyle = PIPE_DARK;
+  ctx.fillRect(capX + capW - 8, botY, 8, capH);
+}
+
+function drawBird() {
+  ctx.save();
+  // Translate to bird centre, rotate, then draw
+  const cx = bird.x + bird.w / 2;
+  const cy = bird.y + bird.h / 2;
+  ctx.translate(cx, cy);
+
+  // Angle: nose up when flapping, nose down when falling
+  const targetAngle = Math.max(-0.4, Math.min(Math.PI / 2, bird.vy * 0.08));
+  bird.angle = lerp(bird.angle, targetAngle, 0.25);
+  ctx.rotate(bird.angle);
+
+  // Body (yellow ellipse)
+  ctx.fillStyle = '#ffe066';
+  ctx.beginPath();
+  ctx.ellipse(0, 0, bird.w / 2, bird.h / 2, 0, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Wing (darker, animated)
+  bird.flapFrame++;
+  const wingY = Math.sin(bird.flapFrame * 0.4) * 4;
+  ctx.fillStyle = '#f5c400';
+  ctx.beginPath();
+  ctx.ellipse(-4, wingY, 10, 7, 0.3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Eye
+  ctx.fillStyle = '#fff';
+  ctx.beginPath();
+  ctx.arc(8, -4, 6, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#222';
+  ctx.beginPath();
+  ctx.arc(9, -4, 3, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Beak
+  ctx.fillStyle = '#f97316';
+  ctx.beginPath();
+  ctx.moveTo(14, 0);
+  ctx.lineTo(22, -3);
+  ctx.lineTo(22, 3);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.restore();
+}
+
+// ── 9. COLLISION DETECTION ────────────────────
+// Returns true if the bird overlaps with anything lethal
+function checkCollision() {
+  const bx = bird.x + 4;   // shrink hitbox slightly (feels fairer)
+  const by = bird.y + 4;
+  const bw = bird.w - 8;
+  const bh = bird.h - 8;
+
+  // Hit the ground
+  if (bird.y + bird.h >= H - GROUND_H) return true;
+  // Hit the ceiling
+  if (bird.y <= 0) return true;
+
+  // Hit a pipe
+  for (const p of pipes) {
+    const capX = p.x - 5;
+    const capW = PIPE_WIDTH + 10;
+    if (bx + bw > capX && bx < capX + capW) {
+      if (by < p.gapY || by + bh > p.gapY + PIPE_GAP) return true;
+    }
+  }
+  return false;
+}
+
+// ── 10. MAIN GAME LOOP ────────────────────────
+// This function runs ~60 times per second via requestAnimationFrame
+function gameLoop() {
+  frameCount++;
+
+  // ── Physics update ──
+  bird.vy += GRAVITY;
+  bird.y  += bird.vy;
+
+  // ── Spawn pipes on interval ──
+  if (frameCount % PIPE_INTERVAL === 0) spawnPipe();
+
+  // ── Move pipes & score ──
+  for (const p of pipes) {
+    p.x -= PIPE_SPEED;
+    // Score a point when the bird passes the pipe
+    if (!p.passed && p.x + PIPE_WIDTH < bird.x) {
+      p.passed = true;
+      score++;
+      liveScoreEl.textContent = score;
+    }
+  }
+  // Remove pipes that have scrolled off screen
+  pipes = pipes.filter(p => p.x + PIPE_WIDTH + 15 > 0);
+
+  // ── Draw everything ──
+  drawSky();
+  drawClouds(frameCount);
+  pipes.forEach(drawPipe);
+  drawGround(frameCount);
+  drawBird();
+
+  // ── Collision check ──
+  if (checkCollision()) {
+    endGame();
+    return;   // stop the loop
+  }
+
+  animId = requestAnimationFrame(gameLoop);
+}
+
+// ── 11. START / END ───────────────────────────
+function startGame() {
+  init();
+  startScreen.classList.add('hidden');
+  gameOverScreen.classList.add('hidden');
+  liveScoreEl.style.display = 'block';
+  gameRunning = true;
+  animId = requestAnimationFrame(gameLoop);
+}
+
+function endGame() {
+  gameRunning = false;
+  cancelAnimationFrame(animId);
+  liveScoreEl.style.display = 'none';
+
+  if (score > best) best = score;
+  finalScoreEl.textContent = score;
+  bestScoreEl.textContent  = 'BEST: ' + best;
+  gameOverScreen.classList.remove('hidden');
+}
+
+// ── 12. INPUT HANDLING ────────────────────────
+// Keyboard (desktop)
+document.addEventListener('keydown', e => {
+  if (e.code === 'Space' || e.code === 'ArrowUp') {
+    e.preventDefault();
+    flap();
+  }
+});
+
+// Touch / tap (mobile) — on the canvas itself
+canvas.addEventListener('touchstart', e => {
+  e.preventDefault();
+  flap();
+}, { passive: false });
+
+// Mouse click (desktop fallback)
+canvas.addEventListener('mousedown', flap);
+
+// Buttons
+startBtn.addEventListener('click',   startGame);
+restartBtn.addEventListener('click', startGame);
+
+// ── 13. DRAW IDLE FRAME ON LOAD ───────────────
+// So the canvas isn't blank before the game starts
+(function idleFrame() {
+  drawSky();
+  drawClouds(0);
+  drawGround(0);
+  // Draw a centred bird with no pipes
+  bird = { x: 90, y: H/2 - 20, vy: 0, w: 38, h: 28, angle: 0, flapFrame: 0 };
+  drawBird();
+})();
+</script>
+</body>
+</html>
